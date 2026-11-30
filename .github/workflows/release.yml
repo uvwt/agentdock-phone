@@ -1,0 +1,252 @@
+name: Release Android
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing vX.Y.Z Git tag to publish'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, sign and publish Android
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+      R2_BUCKET: ${{ vars.R2_BUCKET }}
+      R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL }}
+      ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+      ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+      ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_EC2_METADATA_DISABLED: 'true'
+
+    steps:
+      - name: Checkout tagged Android source
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Validate release configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in \
+            RELEASE_TAG \
+            R2_ACCOUNT_ID \
+            R2_BUCKET \
+            R2_PUBLIC_BASE_URL \
+            AWS_ACCESS_KEY_ID \
+            AWS_SECRET_ACCESS_KEY \
+            ANDROID_RELEASE_KEYSTORE_BASE64 \
+            ANDROID_RELEASE_KEYSTORE_PASSWORD \
+            ANDROID_RELEASE_KEY_ALIAS; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "$name is required for Android release publishing." >&2
+              exit 1
+            fi
+          done
+          [[ "$R2_PUBLIC_BASE_URL" == https://* ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          command -v aws >/dev/null
+          command -v jq >/dev/null
+
+      - name: Restore Android release signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/agentdock-android-release.jks"
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          chmod 0600 "$keystore"
+          echo "ANDROID_RELEASE_KEYSTORE=$keystore" >> "$GITHUB_ENV"
+
+      - name: Test and build signed release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew clean testDebugUnitTest lintDebug assembleRelease --no-daemon
+
+      - name: Validate signed APK and tag
+        id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="app/build/outputs/apk/release/app-release.apk"
+          test -s "$apk"
+
+          build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          test -n "$build_tools"
+
+          # 复用 v0.1.0 正式证书，确保老用户可以直接升级。
+          cert_output="$("$build_tools/apksigner" verify --verbose --print-certs "$apk")"
+          printf '%s\n' "$cert_output"
+          cert_sha256="$(printf '%s\n' "$cert_output" | sed -n 's/.*Signer #1 certificate SHA-256 digest: *\([0-9a-fA-F]*\).*/\1/p' | head -1 | tr 'A-F' 'a-f')"
+          test "$cert_sha256" = "d1020d3c4e05c33634afdacb0c5517441afcb7c85c7efd736c2aa3a53ff48281"
+
+          badging="$("$build_tools/aapt" dump badging "$apk" | head -1)"
+          version_name="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging")"
+          version_code="$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" <<<"$badging")"
+          package_name="$(sed -n "s/package: name='\([^']*\)'.*/\1/p" <<<"$badging")"
+
+          test "$package_name" = "com.uvwt.agentdock"
+          test "v$version_name" = "$RELEASE_TAG"
+          [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
+
+          mkdir -p dist
+          cp "$apk" dist/AgentDock-android.apk
+          (
+            cd dist
+            sha256sum AgentDock-android.apk > AgentDock-android.apk.sha256
+          )
+
+          echo "version_name=$version_name" >> "$GITHUB_OUTPUT"
+          echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              dist/AgentDock-android.apk \
+              dist/AgentDock-android.apk.sha256 \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              dist/AgentDock-android.apk \
+              dist/AgentDock-android.apk.sha256 \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "AgentDock Android $RELEASE_TAG" \
+              --generate-notes
+          fi
+
+      - name: Generate Android latest manifest
+        shell: bash
+        env:
+          VERSION_NAME: ${{ steps.apk.outputs.version_name }}
+          VERSION_CODE: ${{ steps.apk.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          release_base="${R2_PUBLIC_BASE_URL%/}/android/releases/$RELEASE_TAG"
+          sha256="$(awk '{print $1}' dist/AgentDock-android.apk.sha256)"
+          jq -n \
+            --arg tag "$RELEASE_TAG" \
+            --arg version_name "$VERSION_NAME" \
+            --argjson version_code "$VERSION_CODE" \
+            --arg url "$release_base/AgentDock-android.apk" \
+            --arg sha256 "$sha256" \
+            '{
+              tag_name: $tag,
+              version_name: $version_name,
+              version_code: $version_code,
+              assets: [
+                {
+                  name: "AgentDock-android.apk",
+                  browser_download_url: $url,
+                  sha256: $sha256
+                }
+              ]
+            }' > dist/android-latest.json
+
+      - name: Upload and verify versioned R2 assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          prefix="android/releases/$RELEASE_TAG"
+
+          aws s3 cp dist/AgentDock-android.apk "s3://$R2_BUCKET/$prefix/AgentDock-android.apk" \
+            --endpoint-url "$endpoint" \
+            --content-type "application/vnd.android.package-archive" \
+            --cache-control "public, max-age=31536000, immutable" \
+            --only-show-errors
+          aws s3 cp dist/AgentDock-android.apk.sha256 "s3://$R2_BUCKET/$prefix/AgentDock-android.apk.sha256" \
+            --endpoint-url "$endpoint" \
+            --content-type "text/plain; charset=utf-8" \
+            --cache-control "public, max-age=31536000, immutable" \
+            --only-show-errors
+
+          curl --fail --silent --show-error --location \
+            --retry 5 --retry-all-errors \
+            --head "${R2_PUBLIC_BASE_URL%/}/$prefix/AgentDock-android.apk" >/dev/null
+
+      - name: Publish Android latest manifest
+        shell: bash
+        env:
+          VERSION_CODE: ${{ steps.apk.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          aws s3 cp dist/android-latest.json "s3://$R2_BUCKET/android/latest.json" \
+            --endpoint-url "$endpoint" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "no-cache, max-age=0, must-revalidate" \
+            --only-show-errors
+
+          manifest_url="${R2_PUBLIC_BASE_URL%/}/android/latest.json?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          curl --fail --silent --show-error --location \
+            --retry 5 --retry-all-errors \
+            -H "Cache-Control: no-cache" \
+            "$manifest_url" \
+            -o "$RUNNER_TEMP/published-android-latest.json"
+          jq -e \
+            --arg tag "$RELEASE_TAG" \
+            --argjson version_code "$VERSION_CODE" \
+            '.tag_name == $tag and .version_code == $version_code and (.assets | length == 1)' \
+            "$RUNNER_TEMP/published-android-latest.json" >/dev/null
+
+      - name: Remove stale Android R2 releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          current_prefix="android/releases/$RELEASE_TAG/"
+          aws s3api list-objects-v2 \
+            --bucket "$R2_BUCKET" \
+            --prefix "android/releases/" \
+            --endpoint-url "$endpoint" \
+            --output json \
+            | jq -r '.Contents[]?.Key' \
+            > "$RUNNER_TEMP/android-release-keys"
+
+          while IFS= read -r key; do
+            [[ -z "$key" || "$key" == "$current_prefix"* ]] && continue
+            aws s3api delete-object \
+              --bucket "$R2_BUCKET" \
+              --key "$key" \
+              --endpoint-url "$endpoint" >/dev/null
+          done < "$RUNNER_TEMP/android-release-keys"
+
+      - name: Remove temporary signing key
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/agentdock-android-release.jks"

@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">AgentDock</string>
+    <string name="connection_channel_name">AgentDock 连接</string>
+    <string name="accessibility_service_label">AgentDock 设备控制</string>
+    <string name="accessibility_description">允许 AgentDock 在你授权后读取当前界面并执行点击、输入、滑动和截图等设备操作。</string>
+    <string name="notification_listener_label">AgentDock 通知访问</string>
+</resources>
