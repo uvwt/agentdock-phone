@@ -91,12 +91,12 @@ private fun parseNexusOrigin(
 ): HttpUrl {
     val trimmed = raw.trim()
     require(trimmed.isNotEmpty()) {
-        "请输入有效的服务器地址，例如 https://selfhosted.nexusdock.co"
+        "请输入有效的服务器地址，例如 https://mcp.nexusdock.co"
     }
 
     val parsed = trimmed.toHttpUrlOrNull()
         ?: throw IllegalArgumentException(
-            "服务器地址格式无效，请输入完整地址，例如 https://selfhosted.nexusdock.co",
+            "服务器地址格式无效，请输入完整地址，例如 https://mcp.nexusdock.co",
         )
 
     if (parsed.scheme != "https" && !allowInsecureHttp) {

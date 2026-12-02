@@ -255,7 +255,7 @@ internal fun PairingContent(
                                     onValueChange = onCustomEndpointChange,
                                     modifier = Modifier.fillMaxWidth(),
                                     label = { Text("服务器地址") },
-                                    placeholder = { Text("https://selfhosted.nexusdock.co") },
+                                    placeholder = { Text("https://mcp.nexusdock.co") },
                                     isError = endpointError != null,
                                     supportingText = {
                                         Text(

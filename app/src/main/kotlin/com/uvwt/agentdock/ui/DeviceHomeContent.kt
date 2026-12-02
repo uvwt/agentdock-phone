@@ -137,10 +137,7 @@ internal fun DeviceHomeContent(
             onDismissRequest = { showUnpairDialog = false },
             title = { Text("退出当前配对？") },
             text = {
-                Text(
-                    "退出后会断开连接并清除本机凭据，回到配对页后可重新配对或切换服务器。" +
-                        "如需在同一服务器重新配对，请先在 NexusDock 删除旧设备。",
-                )
+                Text("退出后会断开连接并清除本机凭据，回到配对页后可重新配对或切换服务器。")
             },
             confirmButton = {
                 TextButton(
