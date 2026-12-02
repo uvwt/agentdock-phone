@@ -143,9 +143,24 @@ class NexusEndpointTest {
                 allowInsecureHttp = false,
             ).toString(),
         )
-        assertThrows(IllegalArgumentException::class.java) {
+        val emptyError = assertThrows(IllegalArgumentException::class.java) {
             nexusUrl("", PAIR_PATH, allowInsecureHttp = true)
         }
+        assertEquals(
+            "请输入有效的服务器地址，例如 https://mcp.nexusdock.co",
+            emptyError.message,
+        )
+        val malformedError = assertThrows(IllegalArgumentException::class.java) {
+            normalizeNexusEndpoint(
+                input = "not-a-valid-origin",
+                defaultEndpoint = OFFICIAL_NEXUS_ENDPOINT,
+                allowInsecureHttp = true,
+            )
+        }
+        assertEquals(
+            "服务器地址格式无效，请输入完整地址，例如 https://mcp.nexusdock.co",
+            malformedError.message,
+        )
         assertThrows(IllegalArgumentException::class.java) {
             nexusUrl("https://selfhosted.example.com/api", PAIR_PATH, allowInsecureHttp = true)
         }
