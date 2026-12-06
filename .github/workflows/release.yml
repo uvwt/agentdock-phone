@@ -104,10 +104,18 @@ jobs:
           test -n "$build_tools"
 
           # 复用 v0.1.0 正式证书，确保老用户可以直接升级。
+          # apksigner 旧版本按 signer 编号打印证书指纹（Signer #1 certificate SHA-256 digest），
+          # 新版本改为按签名方案打印（V2 Signer: certificate SHA-256 digest），这里只匹配
+          # "certificate SHA-256 digest:" 这段共同前缀，两种输出格式都能取到指纹。
           cert_output="$("$build_tools/apksigner" verify --verbose --print-certs "$apk")"
           printf '%s\n' "$cert_output"
-          cert_sha256="$(printf '%s\n' "$cert_output" | sed -n 's/.*Signer #1 certificate SHA-256 digest: *\([0-9a-fA-F]*\).*/\1/p' | head -1 | tr 'A-F' 'a-f')"
-          test "$cert_sha256" = "d1020d3c4e05c33634afdacb0c5517441afcb7c85c7efd736c2aa3a53ff48281"
+          cert_sha256="$(printf '%s\n' "$cert_output" \
+            | grep -m1 -Eo 'certificate SHA-256 digest: *[0-9a-fA-F]+' \
+            | awk '{print tolower($NF)}' || true)"
+          if [[ "$cert_sha256" != "d1020d3c4e05c33634afdacb0c5517441afcb7c85c7efd736c2aa3a53ff48281" ]]; then
+            echo "APK 签名证书 SHA-256 指纹为 ${cert_sha256:-未识别}，与 v0.1.0 正式证书不一致。" >&2
+            exit 1
+          fi
 
           badging="$("$build_tools/aapt" dump badging "$apk" | head -1)"
           version_name="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging")"
@@ -229,21 +237,42 @@ jobs:
           set -euo pipefail
           endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
           current_prefix="android/releases/$RELEASE_TAG/"
+          keys="$RUNNER_TEMP/android-release-keys"
           aws s3api list-objects-v2 \
             --bucket "$R2_BUCKET" \
             --prefix "android/releases/" \
             --endpoint-url "$endpoint" \
             --output json \
             | jq -r '.Contents[]?.Key' \
-            > "$RUNNER_TEMP/android-release-keys"
+            > "$keys"
 
+          # 保留当前版本和上一版：最近两个版本长期可回滚，老用户升级失败时还能装回旧包。
+          # 只清理更早的残留对象，绝不删除正在发布的版本。
+          versions="$(sed -n 's#^android/releases/\([^/]*\)/.*#\1#p' "$keys" | sort -V | uniq)"
+          previous_tag="$(printf '%s\n' "$versions" | awk -v current="$RELEASE_TAG" '$0 != current { last = $0 } END { print last }')"
+
+          stale_keys=()
           while IFS= read -r key; do
-            [[ -z "$key" || "$key" == "$current_prefix"* ]] && continue
+            [[ -n "$key" ]] || continue
+            if [[ "$key" == "$current_prefix"* ]] \
+              || [[ -n "$previous_tag" && "$key" == "android/releases/$previous_tag/"* ]]; then
+              continue
+            fi
+            stale_keys+=("$key")
+          done < "$keys"
+
+          if (( ${#stale_keys[@]} == 0 )); then
+            echo "没有需要清理的旧 Android R2 对象。"
+            exit 0
+          fi
+
+          for key in "${stale_keys[@]}"; do
+            echo "删除旧的 Android R2 对象：$key"
             aws s3api delete-object \
               --bucket "$R2_BUCKET" \
               --key "$key" \
               --endpoint-url "$endpoint" >/dev/null
-          done < "$RUNNER_TEMP/android-release-keys"
+          done
 
       - name: Remove temporary signing key
         if: always()

@@ -26,7 +26,7 @@ Android 使用独立 channel，不修改桌面现有根 latest.json：
 3. 发布 GitHub Release，作为版本历史发布记录。
 4. 上传 android/releases/<tag>/ 不可变对象并验证 R2 与公网 URL。
 5. 最后更新 android/latest.json。
-6. latest.json 验证成功后再清理旧 Android R2 对象。
+6. latest.json 验证成功后再清理旧 Android R2 对象，只保留当前版本与上一版，绝不删除正在发布的版本。
 
 任何步骤在第 5 步前失败时，客户端仍会读取旧版 android/latest.json，不会看到半发布版本。
 
